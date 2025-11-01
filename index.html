@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Kick on Beat 1 - 4 (140 BPM)</title>
+  <script src="https://unpkg.com/tone@next/build/Tone.js"></script>
+</head>
+<body style="font-family:sans-serif;text-align:center;padding:2rem;">
+  <h2>Kick on Beat 1 - 4 + Download WAV</h2>
+  <button id="render">Render & Download</button>
+  <p id="status"></p>
+
+  <script>
+    const bpm = 140;
+    const beatsPerBar = 4;
+    const beatDur = 60 / bpm; // seconds per beat
+
+    function copyBufferData(src, dest, destStart) {
+      for (let ch = 0; ch < src.numberOfChannels; ch++) {
+        const srcData = src.getChannelData(ch);
+        const destData = dest.getChannelData(ch);
+        destData.set(srcData, destStart);
+      }
+    }
+
+
+    function audioBufferToWav(audioBuffer) {
+      const numCh = audioBuffer.numberOfChannels;
+      const sampleRate = audioBuffer.sampleRate;
+      const length = audioBuffer.length * numCh * 2 + 44;
+      const buffer = new ArrayBuffer(length);
+      const view = new DataView(buffer);
+      let pos = 0;
+      const write16 = d => { view.setUint16(pos, d, true); pos += 2; };
+      const write32 = d => { view.setUint32(pos, d, true); pos += 4; };
+      write32(0x46464952); write32(length - 8);
+      write32(0x45564157); write32(0x20746d66);
+      write32(16); write16(1); write16(numCh);
+      write32(sampleRate);
+      write32(sampleRate * numCh * 2);
+      write16(numCh * 2); write16(16);
+      write32(0x61746164); write32(length - pos - 4);
+
+      const chans = [];
+      for (let c = 0; c < numCh; c++) chans.push(audioBuffer.getChannelData(c));
+      const interleaved = new Float32Array(audioBuffer.length * numCh);
+      for (let i = 0; i < audioBuffer.length; i++)
+        for (let c = 0; c < numCh; c++)
+          interleaved[i * numCh + c] = chans[c][i];
+
+      for (let i = 0; i < interleaved.length; i++, pos += 2) {
+        const s = Math.max(-1, Math.min(1, interleaved[i]));
+        view.setInt16(pos, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+      }
+      return new Blob([buffer], { type: "audio/wav" });
+    }
+
+    document.getElementById("render").addEventListener("click", async () => {
+      const status = document.getElementById("status");
+      status.textContent = "Rendering kick...";
+
+      // Render single rumble
+        const rumbleBuffer = await Tone.Offline(async ({ transport }) => {
+          const rumbleGain = new Tone.Gain(1).toDestination();
+        
+          // --- Effects chain ---
+          const distortion = new Tone.Distortion(0.4);
+          const filter = new Tone.Filter(60, "lowpass");
+          const eq = new Tone.EQ3({ low: +6, mid: 0, high: -6 });
+          const comp = new Tone.Compressor({ threshold: -24, ratio: 6 });
+          const reverb = new Tone.Reverb({ decay: 4, wet: 0.8 });
+        
+          // 👇 Important: wait until reverb is fully initialized
+          await reverb.ready;
+        
+          // --- Chain effects → gain → destination ---
+          distortion.chain(filter, eq, comp, reverb, rumbleGain);
+        
+          // --- Kick synth feeding the effect chain ---
+          const synth = new Tone.MembraneSynth({
+            pitchDecay: 0.05,
+            octaves: 2,
+            oscillator: { type: "sine" },
+            envelope: { attack: 0.001, decay: 0.3, sustain: 0, release: 0.2 },
+          }).connect(distortion);
+        
+          Tone.Transport.bpm.value = bpm;
+          const dur = Tone.Time("8n").toSeconds();
+          synth.triggerAttackRelease("C1", dur, 0);
+          transport.start();
+        }, Tone.Time("8n").toSeconds() + 2); // add a bit of tail time
+
+
+
+      // Create a 1-bar buffer and copy kick + rumble to beat 1 - 4
+      const sampleRate = rumbleBuffer.sampleRate;
+      const kickDur = rumbleBuffer.length / sampleRate;
+      const totalLen = Math.ceil((beatsPerBar * beatDur + kickDur) * sampleRate);
+      const barBuffer = new AudioBuffer({
+        length: totalLen,
+        numberOfChannels: rumbleBuffer.numberOfChannels,
+        sampleRate,
+      });
+        
+      for (let i = 0; i < 4; i++) {
+        copyBufferData(rumbleBuffer, barBuffer, Math.floor(sampleRate * beatDur * i));
+      }
+
+
+      // Make downloadable WAV
+      const blob = audioBufferToWav(barBuffer);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "kick_bar1.wav";
+      a.click();
+      URL.revokeObjectURL(url);
+
+      status.textContent = "kick_bar1.wav ready and downloaded!";
+    });
+  </script>
+</body>
+</html>
